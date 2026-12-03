@@ -2,6 +2,7 @@
 
 use crate::state::AppState;
 use libretune_core::ini::{CommandPart, EcuDefinition};
+use libretune_core::protocol::ConnectionState;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 /// Lists all tune files in the projects directory.
@@ -92,8 +93,38 @@ pub async fn execute_controller_command(
     state: tauri::State<'_, AppState>,
     command_name: String,
 ) -> Result<(), String> {
-    let bytes = resolve_controller_command(&state, &command_name).await?;
-    send_controller_command_bytes(&state, &bytes).await
+    if *state.demo_mode.lock().await {
+        return Ok(());
+    }
+
+    let mut conn_guard = state.connection.lock().await;
+    let connection = conn_guard
+        .as_mut()
+        .ok_or_else(|| "Cannot execute controller command: ECU is not connected".to_string())?;
+    if connection.state() != ConnectionState::Connected {
+        return Err("Cannot execute controller command: ECU is not connected".to_string());
+    }
+
+    connection
+        .execute_controller_command(&command_name)
+        .map_err(|error| {
+            format!(
+                "Failed to execute controller command '{}': {}",
+                command_name, error
+            )
+        })
+}
+
+/// Copy the loaded INI's commands onto the active connection without holding
+/// the definition lock while waiting for the serial/realtime connection lock.
+pub(crate) async fn sync_connection_controller_commands(
+    state: &AppState,
+    commands: std::collections::HashMap<String, libretune_core::ini::ControllerCommand>,
+) {
+    let mut conn_guard = state.connection.lock().await;
+    if let Some(connection) = conn_guard.as_mut() {
+        connection.set_controller_commands(commands);
+    }
 }
 
 /// Resolve a controller command name to raw bytes (for reuse by firmware update, etc.)

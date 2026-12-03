@@ -38,6 +38,11 @@ pub async fn create_project(
     drop(def_guard);
     crate::commands::data_logging::stop_recording_on_definition_change(&state).await;
     crate::commands::realtime_stream::stop_streaming_on_definition_change(&state).await;
+    crate::commands::tune_io::sync_connection_controller_commands(
+        &state,
+        def.controller_commands.clone(),
+    )
+    .await;
 
     // Initialize TuneCache from definition
     let cache = TuneCache::from_definition(&def);
@@ -280,6 +285,11 @@ pub async fn open_project(
     drop(def_guard);
     crate::commands::data_logging::stop_recording_on_definition_change(&state).await;
     crate::commands::realtime_stream::stop_streaming_on_definition_change(&state).await;
+    crate::commands::tune_io::sync_connection_controller_commands(
+        &state,
+        def_clone.controller_commands.clone(),
+    )
+    .await;
 
     // Save project path before moving project into mutex
     let project_path = project.path.clone();

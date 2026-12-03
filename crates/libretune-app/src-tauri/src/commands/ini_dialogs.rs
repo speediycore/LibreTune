@@ -37,7 +37,7 @@ pub async fn evaluate_expression(
                 context.remove(name);
             }
         }
-        def.fold_computed_output_channels(&mut context);
+        def.fold_computed_output_channels_with_context(&mut context, Some(&string_ctx));
     }
     drop(def_guard);
     let mut parser = Parser::new(&expression);

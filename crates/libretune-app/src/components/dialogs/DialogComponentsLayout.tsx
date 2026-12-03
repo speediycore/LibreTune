@@ -22,8 +22,7 @@ export interface DialogComponentsLayoutProps {
   onOptimisticUpdate?: (name: string, value: number) => void;
   onFieldFocus?: (info: FieldInfo) => void;
   showAllHelpIcons?: boolean;
-  /** From DialogDefinition.layout_hint — "xAxis" rows unpositioned
-   * top-level panels side by side instead of stacking them. */
+  /** From DialogDefinition.layout_hint; per-Panel orientation is also honored. */
   layoutHint?: string;
 }
 
@@ -77,8 +76,13 @@ export function DialogComponentsLayout({
           const items = row.unpositioned.map((comp, i) =>
             renderComponent(comp, `unpositioned-${rowIndex}-${i}`),
           );
+          const rowAxis =
+            layoutHint ??
+            row.unpositioned.find(
+              (comp) => comp.type === 'Panel' && comp.orientation,
+            )?.orientation;
           if (
-            layoutHint === 'xAxis' &&
+            rowAxis === 'xAxis' &&
             row.unpositioned.length > 1 &&
             row.unpositioned.every((comp) => comp.type === 'Panel')
           ) {

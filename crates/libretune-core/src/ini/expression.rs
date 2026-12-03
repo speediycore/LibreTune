@@ -588,6 +588,16 @@ fn lex(input: &str) -> Result<Vec<Token>, String> {
                         break;
                     }
                 }
+                if s.eq_ignore_ascii_case("array") && chars.peek() == Some(&'.') {
+                    s.push(chars.next().unwrap());
+                    while let Some(&next_ch) = chars.peek() {
+                        if next_ch.is_alphanumeric() || next_ch == '_' {
+                            s.push(chars.next().unwrap());
+                        } else {
+                            break;
+                        }
+                    }
+                }
                 tokens.push(Token::Ident(s));
             }
             other => return Err(format!("Unexpected character '{other}' in expression")),
@@ -1025,12 +1035,17 @@ fn evaluate_function(
                 Expr::Literal(Value::String(s)) => s.clone(),
                 _ => return Err("arrayValue first argument must be a constant name".to_string()),
             };
+            let array_name = constant_name
+                .split_once('.')
+                .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("array"))
+                .map(|(_, name)| name)
+                .unwrap_or(&constant_name);
 
             let index = evaluate(&args[1], context, string_context)?.as_f64();
 
             if let Some(ctx) = string_context {
                 if let Some(array_value) = &ctx.array_value {
-                    if let Some(result) = array_value(&constant_name, index) {
+                    if let Some(result) = array_value(array_name, index) {
                         return Ok(Value::Number(result));
                     }
                 }
@@ -1350,6 +1365,27 @@ mod tests {
         assert_eq!(
             evaluate_simple(&expr, &context).unwrap(),
             Value::Bool(false)
+        );
+    }
+
+    #[test]
+    fn array_value_accepts_ini_array_namespace() {
+        let mut parser = Parser::new("arrayValue(array.boardFuelOutputs, pinLayout)");
+        let expr = parser.parse().expect("INI array reference should parse");
+        let mut context = HashMap::new();
+        context.insert("pinLayout".to_string(), 1.0);
+        let mut string_context = StringContext::default();
+        string_context.array_value = Some(Box::new(|name, index| {
+            if name == "boardFuelOutputs" && index == 1.0 {
+                Some(4.0)
+            } else {
+                None
+            }
+        }));
+
+        assert_eq!(
+            evaluate(&expr, &context, Some(&string_context)).unwrap(),
+            Value::Number(4.0)
         );
     }
 

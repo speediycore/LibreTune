@@ -20,12 +20,13 @@ export interface DialogComponent {
   condition?: string;             // Legacy: single condition (treated as enabled_condition)
   // Checkbox specific fields (TunerStudio `checkbox = "Label", name, [flipValue], [{cond}]`)
   flip_value?: boolean;           // Inverts the sense: checked ⇄ 0 instead of checked ⇄ non-zero
-  // Slider specific fields (TunerStudio `slider = "Label", name, [horizontal|vertical], [{cond}]`)
-  orientation?: string;           // "horizontal" | "vertical" (informational; renderer is horizontal)
+  // Slider orientation, or nested-panel layout direction ("xAxis" | "yAxis").
+  orientation?: string;
   // SettingSelector specific fields (TunerStudio preset dropdown)
   options?: Array<{ label: string; assignments: Array<{ name: string; value: number }> }>;
   // CommandButton specific fields
   command?: string;               // Command name from [ControllerCommands]
+  confirm_message?: string;       // Optional confirmation text before sending
   on_close_behavior?: 'ClickOnCloseIfEnabled' | 'ClickOnCloseIfDisabled' | 'ClickOnClose';
 }
 

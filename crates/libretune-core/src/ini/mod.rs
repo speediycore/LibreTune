@@ -173,6 +173,9 @@ pub struct EcuDefinition {
     /// Maps constant name -> default value
     pub default_values: HashMap<String, f64>,
 
+    /// Default values for array constants from [ConstantsExtensions].
+    pub default_array_values: HashMap<String, Vec<f64>>,
+
     /// Cell budget for dynamically sized 2D arrays (`maximumElements` in ConstantsExtensions).
     pub maximum_elements: HashMap<String, usize>,
 
@@ -575,12 +578,31 @@ impl EcuDefinition {
     /// Constants and measured channels already in `values` are inputs; computed
     /// names are always rewritten so a stale `0` cannot stick.
     pub fn fold_computed_output_channels(&self, values: &mut HashMap<String, f64>) {
+        let arrays = self.default_array_values.clone();
+        let mut string_context = expression::StringContext::default();
+        string_context.array_value = Some(Box::new(move |name, index| {
+            arrays
+                .get(name)
+                .and_then(|values| interpolate_array_value(values, index))
+        }));
+        self.fold_computed_output_channels_with_context(values, Some(&string_context));
+    }
+
+    /// Evaluate computed output channels using the supplied function context.
+    /// This is needed for expressions such as `arrayValue(array.foo, index)`.
+    pub fn fold_computed_output_channels_with_context(
+        &self,
+        values: &mut HashMap<String, f64>,
+        string_context: Option<&expression::StringContext>,
+    ) {
         for _ in 0..3 {
             for (name, channel) in &self.output_channels {
                 if !channel.is_computed() {
                     continue;
                 }
-                if let Some(val) = channel.parse_with_context(&[], self.endianness, values) {
+                if let Some(val) =
+                    channel.parse_with_contexts(&[], self.endianness, values, string_context)
+                {
                     if val.is_finite() {
                         values.insert(name.clone(), val);
                     }
@@ -796,6 +818,7 @@ impl Default for EcuDefinition {
             help_topics: HashMap::new(),
             pc_variables: HashMap::new(),
             default_values: HashMap::new(),
+            default_array_values: HashMap::new(),
             maximum_elements: HashMap::new(),
             frontpage: None,
             indicator_panels: HashMap::new(),
@@ -817,6 +840,22 @@ impl Default for EcuDefinition {
             requires_power_cycle: Vec::new(),
         }
     }
+}
+
+fn interpolate_array_value(values: &[f64], index: f64) -> Option<f64> {
+    if values.is_empty() || !index.is_finite() {
+        return None;
+    }
+    if index <= 0.0 {
+        return Some(values[0]);
+    }
+    let max_index = (values.len() - 1) as f64;
+    if index >= max_index {
+        return Some(values[values.len() - 1]);
+    }
+    let lower = index.floor() as usize;
+    let fraction = index - lower as f64;
+    Some(values[lower] + fraction * (values[lower + 1] - values[lower]))
 }
 
 /// Split a table name around its last digit run: `veTable1Tbl` becomes

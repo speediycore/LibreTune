@@ -40,6 +40,11 @@ pub async fn update_project_ini(
     drop(def_guard);
     crate::commands::data_logging::stop_recording_on_definition_change(&state).await;
     crate::commands::realtime_stream::stop_streaming_on_definition_change(&state).await;
+    crate::commands::tune_io::sync_connection_controller_commands(
+        &state,
+        def_clone.controller_commands.clone(),
+    )
+    .await;
 
     // Update settings with new INI path
     with_settings(&app, |settings| settings.last_ini_path = Some(ini_path));

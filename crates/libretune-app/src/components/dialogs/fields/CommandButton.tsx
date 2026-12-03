@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AlertTriangle } from 'lucide-react';
 import { useToast } from '../../../contexts/ToastContext';
@@ -20,18 +20,38 @@ export function CommandButton({
   context: Record<string, number>;
 }) {
   const readOnly = !!useDialogValueSource()?.readOnly;
+  const enabledCondition = comp.enabled_condition || comp.condition;
   const liveNames = useMemo(() => {
-    const src = `${comp.enabled_condition ?? ''} ${comp.label ?? ''}`;
+    const src = `${enabledCondition ?? ''} ${comp.label ?? ''}`;
     return [...new Set(Array.from(src.matchAll(/\b([A-Za-z_]\w*)\b/g), (m) => m[1]))];
-  }, [comp.enabled_condition, comp.label]);
+  }, [enabledCondition, comp.label]);
   const live = useChannels(liveNames);
   const merged = useMemo(() => ({ ...context, ...live }), [context, live]);
-  const [isEnabled, setIsEnabled] = useState(true);
+  const conditionKey = JSON.stringify([enabledCondition, merged]);
+  const [conditionResult, setConditionResult] = useState<{
+    key: string;
+    enabled: boolean;
+  } | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
   const [showWarning, setShowWarning] = useState(false);
   const [warningsDisabled, setWarningsDisabled] = useState(false);
   const [displayLabel, setDisplayLabel] = useState(comp.label ?? '');
   const { showToast } = useToast();
+  const currentConditionRef = useRef({ expression: enabledCondition, context: merged });
+  currentConditionRef.current = { expression: enabledCondition, context: merged };
+  const closeBehaviorRef = useRef({
+    command: comp.command,
+    behavior: comp.on_close_behavior,
+    enabledCondition,
+    context: merged,
+  });
+  closeBehaviorRef.current = {
+    command: comp.command,
+    behavior: comp.on_close_behavior,
+    enabledCondition,
+    context: merged,
+  };
+  const closeEffectGeneration = useRef(0);
 
   // Many INI-defined "buttons" are actually live status readouts (no
   // `command`, a label like "{ bitStringValue(stftStateList, 2) }"). Without
@@ -43,8 +63,10 @@ export function CommandButton({
       setDisplayLabel('');
       return;
     }
-    invoke<string>('evaluate_string_expression', { expression: comp.label, context: merged })
-      .then(setDisplayLabel)
+    Promise.resolve(
+      invoke<string>('evaluate_string_expression', { expression: comp.label, context: merged }),
+    )
+      .then((label) => setDisplayLabel(typeof label === 'string' ? label : comp.label ?? ''))
       .catch((err) => {
         console.error('Error evaluating command button label:', err);
         setDisplayLabel(comp.label ?? '');
@@ -61,15 +83,65 @@ export function CommandButton({
 
   // Evaluate enable condition
   useEffect(() => {
-    if (comp.enabled_condition) {
-      invoke<boolean>('evaluate_expression', { expression: comp.enabled_condition, context: merged })
-        .then(setIsEnabled)
-        .catch((err) => {
-          console.error('Error evaluating command button condition:', err);
-          setIsEnabled(true); // Default to enabled on error
+    const { expression, context: evaluationContext } = currentConditionRef.current;
+    if (!expression) return;
+
+    let cancelled = false;
+    Promise.resolve(
+      invoke<boolean>('evaluate_expression', {
+        expression,
+        context: evaluationContext,
+      }),
+    )
+      .then((enabled) => {
+        if (!cancelled) setConditionResult({ key: conditionKey, enabled });
+      })
+      .catch((err) => {
+        console.error('Error evaluating command button condition:', err);
+        if (!cancelled) setConditionResult({ key: conditionKey, enabled: false });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [conditionKey]);
+
+  useEffect(() => {
+    const generation = ++closeEffectGeneration.current;
+    return () => {
+      // Deferring one microtask avoids firing during React StrictMode's
+      // development-only effect cleanup/remount cycle.
+      queueMicrotask(() => {
+        if (closeEffectGeneration.current !== generation) return;
+        const { command, behavior, enabledCondition: expression, context: evaluationContext } =
+          closeBehaviorRef.current;
+        if (!command || !behavior) return;
+
+        void (async () => {
+          let shouldExecute = true;
+          if (behavior !== 'ClickOnClose') {
+            const enabled = expression
+              ? await invoke<boolean>('evaluate_expression', {
+                  expression,
+                  context: evaluationContext,
+                })
+              : true;
+            shouldExecute =
+              behavior === 'ClickOnCloseIfEnabled' ? enabled : !enabled;
+          }
+          if (shouldExecute) {
+            await invoke('execute_controller_command', { commandName: command });
+          }
+        })().catch((err) => {
+          console.error('Failed to execute controller command on dialog close:', err);
         });
-    }
-  }, [comp.enabled_condition, merged]);
+      });
+    };
+  }, []);
+
+  const isEnabled =
+    !enabledCondition ||
+    (conditionResult?.key === conditionKey && conditionResult.enabled);
 
   const executeCommand = async () => {
     if (!comp.command || isExecuting) return;
@@ -94,6 +166,8 @@ export function CommandButton({
 
   const handleClick = () => {
     if (!isEnabled || isExecuting) return;
+
+    if (comp.confirm_message && !window.confirm(comp.confirm_message)) return;
 
     // Show warning on first use if not disabled
     if (!warningsDisabled) {

@@ -7,6 +7,7 @@
 import { useState, useEffect, useLayoutEffect, useRef, memo, useMemo, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { useChannels } from '../../stores/realtimeStore';
 import { Activity, Grid3X3, AlertTriangle } from 'lucide-react';
 import CurveEditor, { SimpleGaugeInfo } from '../curves/CurveEditor';
 import TableEditor2D from '../tables/TableEditor2D';
@@ -39,6 +40,7 @@ import { useDialogValueSource } from './DialogValueSource';
 
 export const RecursivePanel = memo(function RecursivePanel({
   name,
+  orientation,
   openTable,
   context,
   onUpdate,
@@ -46,6 +48,7 @@ export const RecursivePanel = memo(function RecursivePanel({
   showAllHelpIcons,
 }: {
   name: string;
+  orientation?: string;
   openTable: (name: string) => void;
   context: Record<string, number>;
   onUpdate?: () => void;
@@ -355,6 +358,11 @@ export const RecursivePanel = memo(function RecursivePanel({
     const multiColumn = fieldCount >= 8;
     const commandGrid = isCommandButtonPanel(definition.components);
     const testOtherPanel = /^testother$/i.test(name);
+    const panelAxis = orientation ?? definition.layout_hint;
+    const horizontalPanels =
+      panelAxis === 'xAxis' &&
+      definition.components.length > 1 &&
+      definition.components.every((component) => component.type === 'Panel');
     const dialogPanel = (
       <div
         className={`nested-panel${multiColumn ? ' nested-panel--multi' : ''}${commandGrid ? ' nested-panel--compact-commands' : ''}${testOtherPanel ? ' nested-panel--test-other' : ''}`}
@@ -362,7 +370,7 @@ export const RecursivePanel = memo(function RecursivePanel({
       >
         {definition.title && definition.title !== name && <div className="panel-title">{definition.title}</div>}
         <div
-          className={`panel-content${multiColumn ? ' panel-content--multi' : ''}${commandGrid ? ' panel-content--command-grid' : ''}${testOtherPanel ? ' panel-content--test-other' : ''}`}
+          className={`panel-content${multiColumn ? ' panel-content--multi' : ''}${commandGrid ? ' panel-content--command-grid' : ''}${testOtherPanel ? ' panel-content--test-other' : ''}${horizontalPanels ? ' panel-content--xaxis' : ''}`}
         >
           {definition.components.map((comp, i) => (
             <DialogComponentRenderer key={i} comp={comp} openTable={openTable} context={context} onUpdate={onUpdate} onFieldFocus={onFieldFocus} showAllHelpIcons={showAllHelpIcons} />
@@ -421,11 +429,18 @@ export function DialogFieldWrapper({
 }) {
   const [fieldVisible, setFieldVisible] = useState<boolean>(true);
   const [fieldEnabled, setFieldEnabled] = useState<boolean>(true);
+  const enableCondition = comp.enabled_condition || comp.condition;
+  const liveNames = useMemo(() => {
+    const source = `${comp.visibility_condition ?? ''} ${enableCondition ?? ''}`;
+    return [...new Set(Array.from(source.matchAll(/\b([A-Za-z_]\w*)\b/g), (match) => match[1]))];
+  }, [comp.visibility_condition, enableCondition]);
+  const live = useChannels(liveNames);
+  const evaluationContext = useMemo(() => ({ ...context, ...live }), [context, live]);
 
   const evaluate = (expression: string) =>
     invoke<boolean>('evaluate_expression', {
       expression,
-      context,
+      context: evaluationContext,
     });
 
   // Evaluate visibility condition (hides field if false). Only an explicit
@@ -451,12 +466,12 @@ export function DialogFieldWrapper({
         setFieldVisible(true);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comp.visibility_condition, context, comp.name]);
+  }, [comp.visibility_condition, evaluationContext, comp.name]);
 
   // Evaluate enable condition (disables field if false) — independent of
   // whether a visibility condition is also present.
   useEffect(() => {
-    const enCondition = comp.enabled_condition || comp.condition;
+    const enCondition = enableCondition;
     if (!enCondition) {
       setFieldEnabled(true);
       return;
@@ -472,7 +487,7 @@ export function DialogFieldWrapper({
         setFieldEnabled(true);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [comp.enabled_condition, comp.condition, context, comp.name]);
+  }, [comp.enabled_condition, comp.condition, evaluationContext, comp.name]);
   
   // Hide field if visibility condition is false. DisplayOnlyField may be a
   // text-only line (name legitimately absent), so only it bypasses the name
@@ -487,7 +502,7 @@ export function DialogFieldWrapper({
         name={comp.name || ''}
         flipValue={comp.flip_value ?? false}
         onUpdate={onUpdate}
-        context={context}
+        context={evaluationContext}
         fieldEnabledCondition={fieldEnabled}
         onOptimisticUpdate={onOptimisticUpdate}
         onFieldFocus={onFieldFocus}
@@ -502,7 +517,7 @@ export function DialogFieldWrapper({
         label={comp.label || ''}
         name={comp.name || ''}
         onUpdate={onUpdate}
-        context={context}
+        context={evaluationContext}
         fieldEnabledCondition={fieldEnabled}
         onOptimisticUpdate={onOptimisticUpdate}
         onFieldFocus={onFieldFocus}
@@ -528,7 +543,7 @@ export function DialogFieldWrapper({
     label={comp.label || ''}
     name={comp.name || ''}
     onUpdate={onUpdate}
-    context={context}
+    context={evaluationContext}
     fieldEnabledCondition={fieldEnabled}
     onOptimisticUpdate={onOptimisticUpdate}
     onFieldFocus={onFieldFocus}
@@ -662,6 +677,7 @@ export function PanelVisibilityWrapper({
     <RecursivePanel
       key={`panel-${comp.name}`}
       name={comp.name}
+      orientation={comp.orientation}
       openTable={openTable}
       context={context}
       onUpdate={onUpdate}

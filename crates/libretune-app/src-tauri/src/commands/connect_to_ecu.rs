@@ -109,6 +109,10 @@ pub async fn connect_to_ecu(
         .unwrap_or(libretune_core::ini::EcuType::Unknown);
     let expected_signature = def_guard.as_ref().map(|d| d.signature.clone());
     let expected_prefix = def_guard.as_ref().and_then(|d| d.signature_prefix.clone());
+    let controller_commands = def_guard
+        .as_ref()
+        .map(|d| d.controller_commands.clone())
+        .unwrap_or_default();
     drop(def_guard);
 
     // If a test connection factory is installed, use helper to obtain a signature without opening a port
@@ -152,6 +156,7 @@ pub async fn connect_to_ecu(
                 c.set_ecu_type(ecu_type);
                 c
             };
+            conn.set_controller_commands(controller_commands);
 
             match conn.connect() {
                 Ok(_) => Ok(conn),
@@ -189,7 +194,7 @@ pub async fn connect_to_ecu(
     };
 
     match result {
-        Ok(conn) => {
+        Ok(mut conn) => {
             let signature = conn.signature().unwrap_or("Unknown").to_string();
 
             // Check signature match and build mismatch info if needed
@@ -245,6 +250,15 @@ pub async fn connect_to_ecu(
             // so `disconnect_ecu` can interrupt a blocking read without first
             // waiting for the very lock that read is holding.
             crate::state::set_ecu_cancel_handle(conn.cancel_handle());
+
+            let latest_controller_commands = {
+                let def_guard = state.definition.lock().await;
+                def_guard
+                    .as_ref()
+                    .map(|definition| definition.controller_commands.clone())
+                    .unwrap_or_default()
+            };
+            conn.set_controller_commands(latest_controller_commands);
 
             let mut guard = state.connection.lock().await;
             // A disconnect that ran past the transition budget while we were

@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { useState } from 'react';
+import { StrictMode, useState } from 'react';
+import { vi } from 'vitest';
 import DialogRenderer, { DialogDefinition } from '../DialogRenderer';
 import { ToastProvider } from '../../../contexts/ToastContext';
 import { setupTauriMocks, tearDownTauriMocks } from '../../../test-utils/tauriMocks';
@@ -12,6 +13,7 @@ describe('DialogRenderer CommandButton', () => {
   beforeEach(() => {
     // Disable command warnings to allow immediate execution
     localStorage.setItem('libretune_command_warnings_disabled', 'true');
+    useRealtimeStore.getState().clearChannels();
     tauriHandle = setupTauriMocks({
       execute_controller_command: null,
       sync_ecu_data: { pages_synced: 3, pages_failed: 0, total_pages: 3, errors: [] },
@@ -21,6 +23,7 @@ describe('DialogRenderer CommandButton', () => {
 
   afterEach(() => {
     localStorage.removeItem('libretune_command_warnings_disabled');
+    useRealtimeStore.getState().clearChannels();
     if (tauriHandle) {
       tearDownTauriMocks();
       tauriHandle = null;
@@ -60,7 +63,6 @@ describe('DialogRenderer CommandButton', () => {
   });
 
   it('merges live output channels into command-button enable context', async () => {
-    useRealtimeStore.getState().clearChannels();
     useRealtimeStore.getState().updateChannels({
       hasIgnitionVoltage: 1,
       etbFeedForwardTuneActive: 0,
@@ -100,7 +102,293 @@ describe('DialogRenderer CommandButton', () => {
         }),
       })
     );
-    useRealtimeStore.getState().clearChannels();
+  });
+
+  it('keeps an enable-conditioned command disabled until its live condition is true', async () => {
+    (invoke as any).mockImplementation((command: string, args: any) => {
+      if (command === 'get_settings') {
+        return Promise.resolve({ show_all_help_icons: true });
+      }
+      if (command === 'evaluate_string_expression') {
+        return Promise.resolve(args.expression);
+      }
+      if (command === 'evaluate_expression') {
+        return Promise.resolve(Boolean(args.context.testModeActive));
+      }
+      return Promise.resolve();
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <DialogRenderer
+          definition={{
+            name: 'hardwareTest',
+            title: 'Hardware Test',
+            components: [
+              {
+                type: 'CommandButton',
+                label: 'Stop Test Mode',
+                command: 'cmd_stop_test_mode',
+                enabled_condition: 'testModeActive',
+              },
+            ],
+          }}
+          onBack={() => {}}
+          openTable={() => {}}
+          context={{}}
+        />
+      </ToastProvider>,
+    );
+
+    const button = container.querySelector('.command-button') as HTMLButtonElement;
+    await waitFor(() => expect(button).toBeDisabled());
+
+    useRealtimeStore.getState().updateChannels({ testModeActive: 1 });
+    await waitFor(() => expect(button).toBeEnabled());
+  });
+
+  it('asks for confirmation before executing a command button', async () => {
+    (invoke as any).mockImplementation((command: string, args: any) => {
+      if (command === 'get_settings') {
+        return Promise.resolve({ show_all_help_icons: true });
+      }
+      if (command === 'evaluate_string_expression') {
+        return Promise.resolve(args.expression);
+      }
+      return Promise.resolve();
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    const { container } = render(
+      <ToastProvider>
+        <DialogRenderer
+          definition={{
+            name: 'hardwareTest',
+            title: 'Hardware Test',
+            components: [
+              {
+                type: 'CommandButton',
+                label: 'Start Injector Test',
+                command: 'cmd_start_injector_test',
+                confirm_message: 'Start injector output test?',
+              },
+            ],
+          }}
+          onBack={() => {}}
+          openTable={() => {}}
+          context={{}}
+        />
+      </ToastProvider>,
+    );
+
+    fireEvent.click(container.querySelector('.command-button') as HTMLButtonElement);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('execute_controller_command', {
+        commandName: 'cmd_start_injector_test',
+      }),
+    );
+    expect(confirm).toHaveBeenCalledWith('Start injector output test?');
+    confirm.mockRestore();
+  });
+
+  it('executes a ClickOnCloseIfEnabled command when the dialog unmounts', async () => {
+    (invoke as any).mockImplementation((command: string, args: any) => {
+      if (command === 'get_settings') {
+        return Promise.resolve({ show_all_help_icons: true });
+      }
+      if (command === 'evaluate_string_expression') {
+        return Promise.resolve(args.expression);
+      }
+      if (command === 'evaluate_expression') {
+        return Promise.resolve(Boolean(args.context.testModeActive));
+      }
+      return Promise.resolve();
+    });
+
+    const { container, unmount } = render(
+      <StrictMode>
+        <ToastProvider>
+          <DialogRenderer
+            definition={{
+              name: 'hardwareTest',
+              title: 'Hardware Test',
+              components: [
+                {
+                  type: 'CommandButton',
+                  label: 'Stop Test Mode',
+                  command: 'cmd_stop_test_mode',
+                  enabled_condition: 'testModeActive',
+                  on_close_behavior: 'ClickOnCloseIfEnabled',
+                },
+                {
+                  type: 'CommandButton',
+                  label: 'Close Test Dialog',
+                  command: 'cmd_close_test_dialog',
+                  on_close_behavior: 'ClickOnClose',
+                },
+              ],
+            }}
+            onBack={() => {}}
+            openTable={() => {}}
+            context={{ testModeActive: 1 }}
+          />
+        </ToastProvider>
+      </StrictMode>,
+    );
+
+    expect(container.querySelector('.command-button')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(invoke).not.toHaveBeenCalledWith('execute_controller_command', {
+      commandName: 'cmd_stop_test_mode',
+    });
+    expect(invoke).not.toHaveBeenCalledWith('execute_controller_command', {
+      commandName: 'cmd_close_test_dialog',
+    });
+
+    unmount();
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('execute_controller_command', {
+        commandName: 'cmd_stop_test_mode',
+      }),
+    );
+    expect(invoke).toHaveBeenCalledWith('execute_controller_command', {
+      commandName: 'cmd_close_test_dialog',
+    });
+  });
+
+  it('does not execute ClickOnCloseIfEnabled when its condition is false', async () => {
+    (invoke as any).mockImplementation((command: string, args: any) => {
+      if (command === 'get_settings') {
+        return Promise.resolve({ show_all_help_icons: true });
+      }
+      if (command === 'evaluate_string_expression') {
+        return Promise.resolve(args.expression);
+      }
+      if (command === 'evaluate_expression') {
+        return Promise.resolve(false);
+      }
+      return Promise.resolve();
+    });
+
+    const { unmount } = render(
+      <ToastProvider>
+        <DialogRenderer
+          definition={{
+            name: 'hardwareTest',
+            title: 'Hardware Test',
+            components: [
+              {
+                type: 'CommandButton',
+                label: 'Stop Test Mode',
+                command: 'cmd_stop_test_mode',
+                enabled_condition: 'testModeActive',
+                on_close_behavior: 'ClickOnCloseIfEnabled',
+              },
+            ],
+          }}
+          onBack={() => {}}
+          openTable={() => {}}
+          context={{}}
+        />
+      </ToastProvider>,
+    );
+
+    unmount();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(invoke).not.toHaveBeenCalledWith('execute_controller_command', {
+      commandName: 'cmd_stop_test_mode',
+    });
+  });
+
+  it('lays out xAxis dialog panels horizontally', () => {
+    const { container } = render(
+      <ToastProvider>
+        <DialogRenderer
+          definition={{
+            name: 'outputTest',
+            title: 'Output Test',
+            layout_hint: 'xAxis',
+            components: [
+              { type: 'Panel', name: 'injectorOutputs' },
+              { type: 'Panel', name: 'sparkOutputs' },
+            ],
+          }}
+          onBack={() => {}}
+          openTable={() => {}}
+          context={{}}
+        />
+      </ToastProvider>,
+    );
+
+    const horizontalRow = container.querySelector('.dialog-row-xaxis');
+    expect(horizontalRow).toBeInTheDocument();
+    expect(horizontalRow?.children).toHaveLength(2);
+  });
+
+  it('uses the Panel orientation when arranging top-level panels', () => {
+    const { container } = render(
+      <ToastProvider>
+        <DialogRenderer
+          definition={{
+            name: 'outputTest',
+            title: 'Output Test',
+            components: [
+              { type: 'Panel', name: 'injectorOutputs', orientation: 'xAxis' },
+              { type: 'Panel', name: 'sparkOutputs', orientation: 'xAxis' },
+            ],
+          }}
+          onBack={() => {}}
+          openTable={() => {}}
+          context={{}}
+        />
+      </ToastProvider>,
+    );
+
+    const horizontalRow = container.querySelector('.dialog-row-xaxis');
+    expect(horizontalRow).toBeInTheDocument();
+    expect(horizontalRow?.children).toHaveLength(2);
+  });
+
+  it('applies xAxis layout to nested panels from a Panel orientation', async () => {
+    const nestedDefinition: DialogDefinition = {
+      name: 'outputGroup',
+      title: 'Output Group',
+      components: [
+        { type: 'Panel', name: 'injectorOutputs' },
+        { type: 'Panel', name: 'sparkOutputs' },
+      ],
+    };
+    (invoke as any).mockImplementation((command: string, args: any) => {
+      if (command === 'get_settings') {
+        return Promise.resolve({ show_all_help_icons: true });
+      }
+      if (command === 'get_indicator_panel' || command === 'get_readout_panel') {
+        return Promise.reject(new Error('Not a simple panel'));
+      }
+      if (command === 'get_dialog_definition' && args.name === 'outputGroup') {
+        return Promise.resolve(nestedDefinition);
+      }
+      return Promise.resolve();
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <DialogRenderer
+          definition={{
+            name: 'outputTest',
+            title: 'Output Test',
+            components: [{ type: 'Panel', name: 'outputGroup', orientation: 'xAxis' }],
+          }}
+          onBack={() => {}}
+          openTable={() => {}}
+          context={{}}
+        />
+      </ToastProvider>,
+    );
+
+    await waitFor(() =>
+      expect(container.querySelector('.panel-content--xaxis')).toBeInTheDocument(),
+    );
   });
 });
 
@@ -108,6 +396,7 @@ describe('DialogRenderer numeric input field', () => {
   let tauriHandle: ReturnType<typeof setupTauriMocks> | null = null;
 
   beforeEach(() => {
+    useRealtimeStore.getState().clearChannels();
     const mockGetConstant = {
       name: 'testVoltage',
       label: 'Test Voltage',
@@ -128,6 +417,7 @@ describe('DialogRenderer numeric input field', () => {
   });
 
   afterEach(() => {
+    useRealtimeStore.getState().clearChannels();
     if (tauriHandle) {
       tearDownTauriMocks();
       tauriHandle = null;
@@ -201,6 +491,72 @@ describe('DialogRenderer numeric input field', () => {
 
     await waitFor(() => expect(input.value).toBe('1.5'));
     expect(invoke).not.toHaveBeenCalledWith('update_constant', expect.anything());
+  });
+
+  it('uses live ECU channels to enable the test pulse duration field', async () => {
+    const constant = {
+      name: 'hwTestInjDuration',
+      label: 'Test pulse duration',
+      units: 'ms',
+      digits: 0,
+      min: 0,
+      max: 20,
+      value_type: 'scalar',
+      bit_options: [],
+    };
+    tauriHandle = setupTauriMocks({
+      get_constant: constant,
+      get_constant_value: 0,
+      update_constant: null,
+      get_settings: { show_all_help_icons: true },
+    });
+    (invoke as any).mockImplementation((command: string, args: any) => {
+      if (command === 'get_constant') return Promise.resolve(constant);
+      if (command === 'get_constant_value') return Promise.resolve(0);
+      if (command === 'evaluate_expression') {
+        return Promise.resolve(Boolean(args.context.testactive));
+      }
+      return Promise.resolve();
+    });
+
+    useRealtimeStore.getState().updateChannels({ testactive: 0 });
+    const { unmount } = render(
+      <ToastProvider>
+        <DialogRenderer
+          definition={{
+            name: 'outputtest_injectors',
+            title: 'Injector Driver Output Test',
+            components: [
+              {
+                type: 'Field',
+                name: 'hwTestInjDuration',
+                label: 'Test pulse duration',
+                enabled_condition: 'testactive',
+              },
+            ],
+          }}
+          onBack={() => {}}
+          openTable={() => {}}
+          context={{}}
+        />
+      </ToastProvider>,
+    );
+
+    const input = await screen.findByDisplayValue('0') as HTMLInputElement;
+    await waitFor(() => expect(input).toBeDisabled());
+
+    useRealtimeStore.getState().updateChannels({ testactive: 1 });
+    await waitFor(() => expect(input).toBeEnabled());
+
+    fireEvent.change(input, { target: { value: '8' } });
+    fireEvent.blur(input);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('update_constant', {
+        name: 'hwTestInjDuration',
+        value: 8,
+      }),
+    );
+    unmount();
   });
 });
 

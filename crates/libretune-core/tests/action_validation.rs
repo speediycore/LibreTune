@@ -60,6 +60,7 @@ mod tests {
         let cmd = ControllerCommand {
             name: "burn".to_string(),
             label: "Burn".to_string(),
+            payload: vec![b'B'],
             parts: vec![CommandPart::Raw("B".to_string())],
             enable_condition: None,
         };

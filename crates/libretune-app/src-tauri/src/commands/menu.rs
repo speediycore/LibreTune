@@ -32,7 +32,7 @@ pub async fn get_menu_tree(
                 context.insert(k, v);
             }
         }
-        def.fold_computed_output_channels(&mut context);
+        def.fold_computed_output_channels_with_context(&mut context, Some(&string_ctx));
     }
     let mut all_menus = Vec::new();
     for menu in &def.menus {

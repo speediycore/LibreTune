@@ -80,6 +80,11 @@ pub async fn load_ini(
             // output-channel layout/endianness would go stale. See
             // stop_streaming_on_definition_change for details.
             crate::commands::realtime_stream::stop_streaming_on_definition_change(&state).await;
+            crate::commands::tune_io::sync_connection_controller_commands(
+                &state,
+                def_clone.controller_commands.clone(),
+            )
+            .await;
 
             // Cache output channels to avoid repeated cloning in realtime streaming loop
             let mut channels_cache_guard = state.cached_output_channels.lock().await;

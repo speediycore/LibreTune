@@ -133,6 +133,7 @@ fn connect_simulator(def: &EcuDefinition) -> Option<Connection> {
         def.protocol.clone(),
         def.endianness,
     );
+    connection.set_controller_commands(def.controller_commands.clone());
     match connection.connect_with_channel(Box::new(simulator.channel())) {
         Ok(()) => Some(connection),
         Err(error) => {

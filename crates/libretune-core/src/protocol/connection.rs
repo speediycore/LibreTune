@@ -3,6 +3,7 @@
 //! Handles the connection lifecycle and command execution with the ECU.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -14,7 +15,10 @@ use super::{
     serial::{clear_buffers, configure_port, list_ports, open_port, PortInfo},
     CommandBuilder, EnvelopeOrder, Packet, ProtocolError, DEFAULT_BAUD_RATE, DEFAULT_TIMEOUT_MS,
 };
-use crate::ini::{AdaptiveTiming, AdaptiveTimingConfig, EcuType, Endianness, ProtocolSettings};
+use crate::ini::{
+    AdaptiveTiming, AdaptiveTimingConfig, CommandPart, ControllerCommand, EcuType, Endianness,
+    ProtocolSettings,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -85,6 +89,51 @@ fn parse_command_string(s: &str) -> Vec<u8> {
     }
 
     result
+}
+
+fn resolve_controller_command_bytes(
+    commands: &HashMap<String, ControllerCommand>,
+    name: &str,
+    visited: &mut std::collections::HashSet<String>,
+) -> Result<Vec<u8>, ProtocolError> {
+    let command = commands
+        .get(name)
+        .or_else(|| {
+            commands
+                .iter()
+                .find(|(command_name, _)| command_name.eq_ignore_ascii_case(name))
+                .map(|(_, command)| command)
+        })
+        .ok_or_else(|| {
+            ProtocolError::ProtocolError(format!("Controller command '{}' was not found", name))
+        })?;
+    if !visited.insert(command.name.clone()) {
+        return Err(ProtocolError::ProtocolError(format!(
+            "Circular controller command reference at '{}'",
+            command.name
+        )));
+    }
+
+    let mut payload = if command.payload.is_empty() {
+        Vec::new()
+    } else {
+        command.payload.clone()
+    };
+    if payload.is_empty() {
+        for part in &command.parts {
+            match part {
+                CommandPart::Raw(raw) => payload.extend(parse_command_string(raw)),
+                CommandPart::Reference(reference) => {
+                    payload.extend(resolve_controller_command_bytes(
+                        commands, reference, visited,
+                    )?);
+                }
+            }
+        }
+    }
+
+    visited.remove(&command.name);
+    Ok(payload)
 }
 
 /// Determine whether a response payload contains a leading status byte and return the data portion.
@@ -423,6 +472,8 @@ pub struct Connection {
     envelope_order: EnvelopeOrder,
     /// Protocol settings from INI file (optional, for INI-driven communication)
     protocol_settings: Option<ProtocolSettings>,
+    /// Controller commands copied from the loaded INI definition.
+    controller_commands: HashMap<String, ControllerCommand>,
     /// Command builder for formatting commands
     command_builder: CommandBuilder,
     /// ECU endianness
@@ -469,6 +520,7 @@ impl Connection {
             use_modern_protocol: true,
             envelope_order: EnvelopeOrder::BigEndian,
             protocol_settings: None,
+            controller_commands: HashMap::new(),
             // When no INI is loaded, default to big-endian command parameters (safe default;
             // overridden to match the INI endianness when with_protocol/set_protocol is called).
             command_builder: CommandBuilder::new(false),
@@ -510,6 +562,7 @@ impl Connection {
             use_modern_protocol: use_modern,
             envelope_order,
             protocol_settings: Some(protocol),
+            controller_commands: HashMap::new(),
             command_builder: CommandBuilder::new(cmd_le),
             endianness,
             adaptive_timing: None,
@@ -533,6 +586,14 @@ impl Connection {
         self.endianness = endianness;
         self.envelope_order = EnvelopeOrder::BigEndian;
         self.protocol_settings = Some(protocol);
+    }
+
+    /// Set controller commands from the loaded INI definition.
+    pub fn set_controller_commands(
+        &mut self,
+        controller_commands: HashMap<String, ControllerCommand>,
+    ) {
+        self.controller_commands = controller_commands;
     }
 
     /// Set the detected ECU type (called after the INI is loaded, Issue #71).
@@ -2604,6 +2665,25 @@ impl Connection {
         } else {
             self.send_raw_command_no_response(bytes)
         }
+    }
+
+    /// Execute a named command declared in the loaded INI.
+    ///
+    /// This takes `&mut self` so it must run under the same exclusive
+    /// connection lock as realtime polling and other serial operations.
+    pub fn execute_controller_command(&mut self, cmd_name: &str) -> Result<(), ProtocolError> {
+        let payload = resolve_controller_command_bytes(
+            &self.controller_commands,
+            cmd_name,
+            &mut std::collections::HashSet::new(),
+        )?;
+        if payload.is_empty() {
+            return Err(ProtocolError::ProtocolError(format!(
+                "Controller command '{}' has no payload",
+                cmd_name
+            )));
+        }
+        self.send_raw_bytes(&payload)
     }
 
     /// Send raw bytes to ECU and read back the response.

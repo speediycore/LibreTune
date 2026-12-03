@@ -108,6 +108,33 @@ fn wanted(filter: NameFilter, name: &str) -> bool {
     filter.is_none_or(|f| f.contains(name))
 }
 
+fn expand_computed_dependencies(
+    def: Option<&EcuDefinition>,
+    filter: NameFilter,
+) -> Option<std::collections::HashSet<String>> {
+    let mut names = filter.cloned()?;
+    let Some(def) = def else {
+        return Some(names);
+    };
+
+    loop {
+        let dependencies: std::collections::HashSet<String> = names
+            .iter()
+            .filter_map(|name| def.output_channels.get(name)?.expression.as_deref())
+            .flat_map(referenced_identifiers)
+            .collect();
+        let added = dependencies
+            .into_iter()
+            .filter(|name| names.insert(name.clone()))
+            .count();
+        if added == 0 {
+            break;
+        }
+    }
+
+    Some(names)
+}
+
 fn string_map_from_tune(
     tune: Option<&TuneFile>,
     def: Option<&EcuDefinition>,
@@ -153,8 +180,19 @@ fn bit_options_map(
     map
 }
 
-fn array_map_from_tune(tune: Option<&TuneFile>, filter: NameFilter) -> HashMap<String, Vec<f64>> {
+fn array_map_from_tune(
+    def: Option<&EcuDefinition>,
+    tune: Option<&TuneFile>,
+    filter: NameFilter,
+) -> HashMap<String, Vec<f64>> {
     let mut map = HashMap::new();
+    if let Some(def) = def {
+        for (name, values) in &def.default_array_values {
+            if wanted(filter, name) {
+                map.insert(name.clone(), values.clone());
+            }
+        }
+    }
     let Some(tune) = tune else {
         return map;
     };
@@ -213,6 +251,8 @@ pub async fn build_string_context_filtered(
     let project_guard = state.current_project.lock().await;
     let demo = *state.demo_mode.lock().await;
     let streaming = state.streaming_task.lock().await.is_some();
+    let expanded_filter = expand_computed_dependencies(def_guard.as_ref(), filter);
+    let filter = expanded_filter.as_ref().or(filter);
 
     // The connection is consulted for exactly one boolean, so never wait on
     // its mutex here. This context builds while table writes hold the
@@ -231,7 +271,7 @@ pub async fn build_string_context_filtered(
 
     let string_values = string_map_from_tune(tune_guard.as_ref(), def_guard.as_ref(), filter);
     let bit_options = bit_options_map(def_guard.as_ref(), filter);
-    let arrays = array_map_from_tune(tune_guard.as_ref(), filter);
+    let arrays = array_map_from_tune(def_guard.as_ref(), tune_guard.as_ref(), filter);
 
     let projects_dir = Project::projects_dir()
         .map(|p| p.display().to_string())
@@ -287,7 +327,7 @@ pub fn build_string_context_from_parts(
 ) -> StringContext {
     let string_values = string_map_from_tune(tune, def, None);
     let bit_options = bit_options_map(def, None);
-    let arrays = array_map_from_tune(tune, None);
+    let arrays = array_map_from_tune(def, tune, None);
     let projects_dir = Project::projects_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_default();
@@ -317,7 +357,9 @@ pub fn build_string_context_from_parts(
 
 #[cfg(test)]
 mod filter_tests {
-    use super::referenced_identifiers;
+    use super::{array_map_from_tune, expand_computed_dependencies, referenced_identifiers};
+    use libretune_core::ini::{EcuDefinition, OutputChannel};
+    use std::collections::HashSet;
 
     /// The filter decides which of the INI's ~910 constants get cloned into the
     /// evaluation context, so it must never miss a name the expression can
@@ -345,6 +387,31 @@ mod filter_tests {
     #[test]
     fn an_expression_naming_nothing_yields_nothing() {
         assert!(referenced_identifiers("1 + 2 * (3 - 4)").is_empty());
+    }
+
+    #[test]
+    fn filtered_context_includes_computed_array_dependencies() {
+        let mut def = EcuDefinition::default();
+        def.default_array_values
+            .insert("boardFuelOutputs".into(), vec![1.0, 4.0, 3.0, 2.0]);
+        def.output_channels.insert(
+            "nFuelChannels".into(),
+            OutputChannel {
+                name: "nFuelChannels".into(),
+                expression: Some("arrayValue(array.boardFuelOutputs, pinLayout)".into()),
+                ..OutputChannel::default()
+            },
+        );
+        let requested = HashSet::from(["nFuelChannels".to_string()]);
+
+        let expanded = expand_computed_dependencies(Some(&def), Some(&requested))
+            .expect("filter should remain present");
+        for name in ["nFuelChannels", "boardFuelOutputs", "pinLayout"] {
+            assert!(expanded.contains(name), "missing {name}");
+        }
+
+        let arrays = array_map_from_tune(Some(&def), None, Some(&expanded));
+        assert_eq!(arrays["boardFuelOutputs"], vec![1.0, 4.0, 3.0, 2.0]);
     }
 }
 

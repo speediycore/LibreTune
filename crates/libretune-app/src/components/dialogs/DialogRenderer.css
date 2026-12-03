@@ -525,6 +525,18 @@
   overflow: visible;
 }
 
+.dialog-view .panel-content--xaxis {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.dialog-view .panel-content--xaxis > .nested-panel {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
 /* Split long forms into two side-by-side columns */
 .dialog-view .panel-content--multi {
   display: grid;

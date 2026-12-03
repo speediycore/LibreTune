@@ -123,6 +123,7 @@ pub fn parse_ini(content: &str) -> Result<EcuDefinition, IniError> {
     let mut def = parse_ini_internal(content, &mut ctx)?;
     def.active_symbols = ctx.defined_symbols.clone();
     def.tested_symbols = ctx.tested_symbols.clone();
+    resolve_controller_command_payloads(&mut def);
     Ok(def)
 }
 
@@ -139,7 +140,54 @@ pub fn parse_ini_from_path(path: &Path) -> Result<EcuDefinition, IniError> {
     let mut def = parse_ini_internal(&content, &mut ctx)?;
     def.active_symbols = ctx.defined_symbols.clone();
     def.tested_symbols = ctx.tested_symbols.clone();
+    resolve_controller_command_payloads(&mut def);
     Ok(def)
+}
+
+fn resolve_controller_command_payloads(def: &mut EcuDefinition) {
+    let names: Vec<String> = def.controller_commands.keys().cloned().collect();
+    for name in names {
+        match resolve_controller_command_payload(def, &name, &mut HashSet::new()) {
+            Ok(payload) => {
+                if let Some(command) = def.controller_commands.get_mut(&name) {
+                    command.payload = payload;
+                }
+            }
+            Err(error) => tracing::warn!(
+                "ini: could not resolve controller command '{}': {}",
+                name,
+                error
+            ),
+        }
+    }
+}
+
+fn resolve_controller_command_payload(
+    def: &EcuDefinition,
+    name: &str,
+    visited: &mut HashSet<String>,
+) -> Result<Vec<u8>, String> {
+    if !visited.insert(name.to_string()) {
+        return Err(format!("circular command reference at '{}'", name));
+    }
+    let command = def
+        .controller_commands
+        .get(name)
+        .ok_or_else(|| format!("command '{}' was not found", name))?;
+    let mut payload = Vec::new();
+    for part in &command.parts {
+        match part {
+            CommandPart::Raw(raw) => {
+                let substituted = substitute_variables(raw, &def.pc_variables);
+                payload.extend(parse_escape_sequence(&substituted));
+            }
+            CommandPart::Reference(reference) => {
+                payload.extend(resolve_controller_command_payload(def, reference, visited)?);
+            }
+        }
+    }
+    visited.remove(name);
+    Ok(payload)
 }
 
 /// Read an INI file with encoding fallback (UTF-8 first, then Windows-1252).
@@ -587,6 +635,9 @@ fn merge_definitions(target: &mut EcuDefinition, source: EcuDefinition) {
 
     // Merge default values
     target.default_values.extend(source.default_values);
+    target
+        .default_array_values
+        .extend(source.default_array_values);
     target.maximum_elements.extend(source.maximum_elements);
 
     // Merge indicator panels
@@ -2077,6 +2128,59 @@ fn post_process_menu_items(def: &mut EcuDefinition) {
             &def.curves,
         );
     }
+
+    ensure_speeduino_hardware_test_menu(def);
+}
+
+fn ensure_speeduino_hardware_test_menu(def: &mut EcuDefinition) {
+    const SETTING_GROUP: &str = "enablehardware_test";
+    const DIALOG: &str = "outputtest1";
+
+    if !def.setting_groups.contains_key(SETTING_GROUP) || !def.dialogs.contains_key(DIALOG) {
+        return;
+    }
+
+    if def
+        .menus
+        .iter()
+        .any(|menu| menu_contains_dialog(&menu.items, DIALOG))
+    {
+        return;
+    }
+
+    let item = MenuItem::Dialog {
+        label: "Test Output Hardware".to_string(),
+        target: DIALOG.to_string(),
+        visibility_condition: None,
+        enabled_condition: None,
+        visible: true,
+        enabled: true,
+    };
+
+    if let Some(menu) = def
+        .menus
+        .iter_mut()
+        .find(|menu| menu.title.eq_ignore_ascii_case("Hardware Testing"))
+    {
+        menu.items.push(item);
+    } else {
+        def.menus.push(Menu {
+            name: "Hardware Testing".to_string(),
+            title: "Hardware Testing".to_string(),
+            items: vec![item],
+        });
+    }
+}
+
+fn menu_contains_dialog(items: &[MenuItem], target: &str) -> bool {
+    items.iter().any(|item| match item {
+        MenuItem::Dialog {
+            target: item_target,
+            ..
+        } => item_target == target,
+        MenuItem::SubMenu { items, .. } => menu_contains_dialog(items, target),
+        _ => false,
+    })
 }
 
 fn post_process_items(
@@ -2716,11 +2820,24 @@ fn parse_user_defined_entry(
                 if let Some(dialog) = def.dialogs.get_mut(name) {
                     let parts = split_ini_line(value);
                     let panel_name = parts.first().unwrap_or(&String::new()).trim().to_string();
-                    // Position is the first non-brace part after the panel name (West/East/Center)
+                    let orientation = parts
+                        .iter()
+                        .skip(1)
+                        .find(|p| {
+                            p.trim().eq_ignore_ascii_case("xAxis")
+                                || p.trim().eq_ignore_ascii_case("yAxis")
+                        })
+                        .map(|p| p.trim().to_string());
+                    // Position is the first non-brace, non-orientation part (West/East/Center).
                     let position = parts
                         .iter()
                         .skip(1)
-                        .find(|p| !p.trim().starts_with('{'))
+                        .find(|p| {
+                            let token = p.trim();
+                            !token.starts_with('{')
+                                && !token.eq_ignore_ascii_case("xAxis")
+                                && !token.eq_ignore_ascii_case("yAxis")
+                        })
                         .map(|p| p.trim().to_string());
                     // TunerStudio panel conditions (opposite order from fields/menus):
                     //   panel = name, {enable}
@@ -2774,6 +2891,7 @@ fn parse_user_defined_entry(
                     dialog.components.push(DialogComponent::Panel {
                         name: panel_name,
                         position,
+                        orientation,
                         enabled_condition,
                         visibility_condition,
                     });
@@ -3121,13 +3239,17 @@ fn parse_user_defined_entry(
 
                         // Parse optional condition and close behavior
                         let mut enabled_condition = None;
+                        let mut confirm_message = None;
                         let mut on_close_behavior = None;
 
                         for part in parts.iter().skip(2) {
                             let trimmed = part.trim();
                             if trimmed.starts_with('{') && trimmed.ends_with('}') {
                                 enabled_condition = Some(
-                                    trimmed.trim_matches(|c| c == '{' || c == '}').to_string(),
+                                    trimmed
+                                        .trim_matches(|c| c == '{' || c == '}')
+                                        .trim()
+                                        .to_string(),
                                 );
                             } else {
                                 match trimmed.to_lowercase().as_str() {
@@ -3143,6 +3265,10 @@ fn parse_user_defined_entry(
                                         on_close_behavior =
                                             Some(CommandButtonCloseAction::ClickOnClose);
                                     }
+                                    _ if trimmed.starts_with('"') && trimmed.ends_with('"') => {
+                                        confirm_message =
+                                            Some(trimmed.trim_matches('"').to_string());
+                                    }
                                     _ => {}
                                 }
                             }
@@ -3152,6 +3278,7 @@ fn parse_user_defined_entry(
                             label,
                             command,
                             enabled_condition,
+                            confirm_message,
                             on_close_behavior,
                         });
                     }
@@ -3290,12 +3417,24 @@ fn parse_controller_command_entry(def: &mut EcuDefinition, key: &str, value: &st
 
     // Use command name as label (no separate label in new format)
     let label = name.clone();
+    let payload = command_parts
+        .iter()
+        .filter_map(|part| match part {
+            CommandPart::Raw(raw) => Some(parse_escape_sequence(&substitute_variables(
+                raw,
+                &def.pc_variables,
+            ))),
+            CommandPart::Reference(_) => None,
+        })
+        .flatten()
+        .collect();
 
     def.controller_commands.insert(
         name.clone(),
         ControllerCommand {
             name,
             label,
+            payload,
             parts: command_parts,
             enable_condition,
         },
@@ -3893,14 +4032,20 @@ fn parse_constants_extensions_entry(def: &mut EcuDefinition, key: &str, value: &
             let parts = split_ini_line(value);
             if parts.len() >= 2 {
                 let const_name = parts[0].trim().to_string();
-                // The rest is space-separated values (for arrays) or a single value
-                let values_str = parts[1..].join(",");
-                // Store in default_values as f64 (for single values) or parse array
-                // For now, parse the first value as f64 for simple scalar defaults
-                let value_parts: Vec<&str> = values_str.split_whitespace().collect();
-                if let Some(first) = value_parts.first() {
-                    if let Ok(val) = first.trim().parse::<f64>() {
-                        def.default_values.insert(const_name, val);
+                let values: Vec<f64> = parts[1..]
+                    .iter()
+                    .flat_map(|part| part.split_whitespace())
+                    .filter_map(|value| value.parse::<f64>().ok())
+                    .collect();
+                if let Some(first) = values.first().copied() {
+                    def.default_values.insert(const_name.clone(), first);
+                    let is_array = def
+                        .constants
+                        .get(&const_name)
+                        .map(|constant| !matches!(constant.shape, Shape::Scalar))
+                        .unwrap_or(false);
+                    if is_array || values.len() > 1 {
+                        def.default_array_values.insert(const_name, values);
                     }
                 }
             }
@@ -4332,6 +4477,132 @@ maxUnusedRuntimeRange = 42
 
         let without_hint = def.dialogs.get("plainDialog").expect("dialog should exist");
         assert_eq!(without_hint.layout_hint, None);
+    }
+
+    #[test]
+    fn speeduino_hardware_test_dialog_is_available_even_when_menu_guard_is_unset() {
+        let content = r#"
+[SettingGroups]
+settingGroup = enablehardware_test, "Enable Hardware Test Page"
+[Menu]
+#if enablehardware_test
+menu = "Hardware Testing"
+    subMenu = outputtest1, "Test Output Hardware"
+#endif
+[UserDefined]
+dialog = outputtest1, "Test Output Hardware"
+"#;
+
+        for directive in ["#unset", "#set"] {
+            let ini = format!("{directive} enablehardware_test\n{content}");
+            let def = parse_ini(&ini).expect("INI should parse");
+            let matching_menus: Vec<_> = def
+                .menus
+                .iter()
+                .filter(|menu| menu_contains_dialog(&menu.items, "outputtest1"))
+                .collect();
+
+            assert_eq!(matching_menus.len(), 1);
+            assert_eq!(matching_menus[0].title, "Hardware Testing");
+            assert!(matches!(
+                &matching_menus[0].items[0],
+                MenuItem::Dialog { label, target, .. }
+                    if label == "Test Output Hardware" && target == "outputtest1"
+            ));
+        }
+    }
+
+    #[test]
+    fn controller_commands_decode_hex_escapes_and_chains() {
+        let content = r#"
+[ControllerCommands]
+cmdBase = "E\x01\x00"
+cmdStart = cmdBase, "\x02"
+"#;
+        let def = parse_ini(content).expect("INI should parse");
+
+        assert_eq!(
+            def.controller_commands["cmdBase"].payload,
+            vec![b'E', 0x01, 0x00]
+        );
+        assert_eq!(
+            def.controller_commands["cmdStart"].payload,
+            vec![b'E', 0x01, 0x00, 0x02]
+        );
+    }
+
+    #[test]
+    fn computed_channel_counts_resolve_default_arrays() {
+        let content = r#"
+[Constants]
+pinLayout = scalar, U08, 0, "", 1, 0, 0, 255, 0
+boardFuelOutputs = array, U08, 1, [4], "", 1, 0, 0, 255, 0
+boardIgnOutputs = array, U08, 5, [4], "", 1, 0, 0, 255, 0
+[ConstantsExtensions]
+defaultValue = pinLayout, 1
+defaultValue = boardFuelOutputs, 1 4 3 2
+defaultValue = boardIgnOutputs, 1 4 3 2
+[OutputChannels]
+nFuelChannels = { arrayValue( array.boardFuelOutputs, pinLayout ) }
+nIgnChannels = { arrayValue( array.boardIgnOutputs, pinLayout ) }
+"#;
+        let def = parse_ini(content).expect("INI should parse");
+
+        assert_eq!(
+            def.default_array_values["boardFuelOutputs"],
+            vec![1.0, 4.0, 3.0, 2.0]
+        );
+        let mut context = def.default_values.clone();
+        def.fold_computed_output_channels(&mut context);
+        assert_eq!(context.get("nFuelChannels"), Some(&4.0));
+        assert_eq!(context.get("nIgnChannels"), Some(&4.0));
+    }
+
+    #[test]
+    fn command_button_and_nested_panel_properties_are_parsed() {
+        let content = r#"
+[UserDefined]
+dialog = outputTest, "Test Output Hardware"
+    panel = injectorTest, { testActive }
+dialog = injectorTest, "Injector Output Test", yAxis
+    commandButton = "Pulse", cmdPulse, { testEnabled }, "Confirm pulse?"
+    panel = injectorControls, xAxis
+"#;
+        let def = parse_ini(content).expect("INI should parse");
+
+        let dialog = &def.dialogs["outputTest"];
+        assert!(matches!(
+            &dialog.components[0],
+            DialogComponent::Panel {
+                name,
+                enabled_condition: Some(condition),
+                ..
+            } if name == "injectorTest" && condition == "testActive"
+        ));
+
+        let nested = &def.dialogs["injectorTest"];
+        assert_eq!(nested.layout_hint.as_deref(), Some("yAxis"));
+        assert!(matches!(
+            &nested.components[0],
+            DialogComponent::CommandButton {
+                label,
+                command,
+                enabled_condition: Some(condition),
+                confirm_message: Some(confirm),
+                ..
+            } if label == "Pulse"
+                && command == "cmdPulse"
+                && condition == "testEnabled"
+                && confirm == "Confirm pulse?"
+        ));
+        assert!(matches!(
+            &nested.components[1],
+            DialogComponent::Panel {
+                name,
+                orientation: Some(orientation),
+                ..
+            } if name == "injectorControls" && orientation == "xAxis"
+        ));
     }
 
     #[test]

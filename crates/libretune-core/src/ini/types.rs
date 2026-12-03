@@ -607,12 +607,10 @@ pub struct DialogDefinition {
     pub title: String,
     /// Components within the dialog
     pub components: Vec<DialogComponent>,
-    /// Layout hint from `dialog = name, "title", <hint>` (e.g. "xAxis" —
-    /// arrange top-level, unpositioned panels in a horizontal row instead
-    /// of the default vertical stack). Only "xAxis" is currently acted on
-    /// by the renderer; other values (seen in the wild: "border", used with
-    /// per-panel West/East/North/South/Center positions, which this app
-    /// already supports separately) are captured but not yet interpreted.
+    /// Layout hint from `dialog = name, "title", <hint>` (e.g. "xAxis" or
+    /// "yAxis" to arrange child panels along that axis). Other values (seen
+    /// in the wild: "border", used with per-panel positions) are captured
+    /// but not interpreted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout_hint: Option<String>,
     /// URL from an indented `topicHelp = "https://…"` line inside the dialog
@@ -633,6 +631,9 @@ pub enum DialogComponent {
         name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         position: Option<String>,
+        /// "xAxis" or "yAxis" layout direction for this nested panel
+        #[serde(skip_serializing_if = "Option::is_none")]
+        orientation: Option<String>,
         /// Enable condition (first brace on dual-condition panels)
         #[serde(skip_serializing_if = "Option::is_none")]
         enabled_condition: Option<String>,
@@ -731,6 +732,9 @@ pub enum DialogComponent {
         /// Optional condition expression for button enable state
         #[serde(skip_serializing_if = "Option::is_none")]
         enabled_condition: Option<String>,
+        /// Optional confirmation text shown before sending the command
+        #[serde(skip_serializing_if = "Option::is_none")]
+        confirm_message: Option<String>,
         /// Behavior on dialog close
         #[serde(skip_serializing_if = "Option::is_none")]
         on_close_behavior: Option<CommandButtonCloseAction>,
@@ -1236,6 +1240,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dialog_command_and_panel_metadata_serialize_for_frontend() {
+        let dialog = DialogDefinition {
+            name: "hardware_test".to_string(),
+            title: "Test Output Hardware".to_string(),
+            components: vec![
+                DialogComponent::Panel {
+                    name: "output_controls".to_string(),
+                    position: None,
+                    orientation: Some("xAxis".to_string()),
+                    enabled_condition: Some("testEnabled".to_string()),
+                    visibility_condition: None,
+                },
+                DialogComponent::CommandButton {
+                    label: "Test output".to_string(),
+                    command: "testOutput".to_string(),
+                    enabled_condition: Some("outputAvailable".to_string()),
+                    confirm_message: Some("Activate this output?".to_string()),
+                    on_close_behavior: Some(CommandButtonCloseAction::ClickOnClose),
+                },
+            ],
+            layout_hint: Some("yAxis".to_string()),
+            topic_help: None,
+        };
+
+        let value = serde_json::to_value(dialog).expect("dialog serializes");
+        assert_eq!(value["layout_hint"], "yAxis");
+        assert_eq!(value["components"][0]["orientation"], "xAxis");
+        assert_eq!(value["components"][0]["enabled_condition"], "testEnabled");
+        assert_eq!(
+            value["components"][1]["confirm_message"],
+            "Activate this output?"
+        );
+        assert_eq!(
+            value["components"][1]["enabled_condition"],
+            "outputAvailable"
+        );
+        assert_eq!(value["components"][1]["on_close_behavior"], "ClickOnClose");
+    }
+
+    #[test]
     fn detect_epicefi_from_lowercased_signature() {
         assert_eq!(
             EcuType::detect("epicEFI dev.2026.09.12.alphax-8chan_f7.134812558", None),
@@ -1339,6 +1383,9 @@ pub struct ControllerCommand {
     pub name: String,
     /// Display label
     pub label: String,
+    /// Decoded payload bytes (after resolving any command references)
+    #[serde(default)]
+    pub payload: Vec<u8>,
     /// Command parts - can be raw strings or command references
     /// e.g., ["\\x00\\x01", "cmd_reset", "\\x02\\x03"]
     pub parts: Vec<CommandPart>,
