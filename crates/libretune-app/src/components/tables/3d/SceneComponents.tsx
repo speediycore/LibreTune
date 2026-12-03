@@ -3,7 +3,7 @@
  * These are react-three-fiber primitives only used by TableEditor3D.
  */
 
-import { useRef, useMemo, useState, useCallback } from 'react';
+import { useRef, useMemo, useState, useCallback, Suspense } from 'react';
 import { useFrame, ThreeEvent } from '@react-three/fiber';
 import { OrbitControls, Text, Html, PerspectiveCamera } from '@react-three/drei';
 import * as THREE from 'three';
@@ -501,8 +501,25 @@ export function CellGridOverlay({
   );
 }
 
-/** Axis labels and grid */
-export function AxisLabels({ 
+/**
+ * Axis labels and grid, wrapped in its own Suspense boundary.
+ *
+ * drei's <Text> suspends while troika-three-text fetches its default font.
+ * Without a local boundary that suspension bubbles up to the <Canvas> root and
+ * hides the whole scene (surface, lights, grid) until the font arrives, which
+ * never happens when the CDN is unreachable (offline, CSP, firewall). Isolating
+ * the labels lets the surface render immediately; labels pop in when ready.
+ */
+export function AxisLabels(props: Parameters<typeof AxisLabelsInner>[0]) {
+  return (
+    <Suspense fallback={null}>
+      <AxisLabelsInner {...props} />
+    </Suspense>
+  );
+}
+
+/** Axis labels and grid (implementation) */
+function AxisLabelsInner({ 
   x_label, 
   y_label, 
   z_label,
