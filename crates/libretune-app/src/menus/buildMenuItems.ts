@@ -47,6 +47,7 @@ export interface BuildMenuItemsDeps {
   setSettingsDialogOpen: (open: boolean) => void;
   setMathChannelsDialogOpen: (open: boolean) => void;
   setAfrDelayTestOpen: (open: boolean) => void;
+  setTpsCalibrationOpen: (open: boolean) => void;
   setBaseMapDialogOpen: (open: boolean) => void;
   setTableComparisonOpen: (open: boolean) => void;
   setTuneFileDiffOpen: (open: boolean) => void;
@@ -80,7 +81,7 @@ export function buildMenuItems(deps: BuildMenuItemsDeps): TunerMenuItem[] {
     setConnectEcuWizardOpen, setImportProjectOpen, setSaveDialogOpen, setLoadDialogOpen,
     setOnlineIniDialogOpen,
     setBurnDialogOpen, setFirmwareUpdateDialogOpen, setRestorePointsOpen, setTuneHistoryOpen, setSettingsDialogOpen,
-    setMathChannelsDialogOpen, setAfrDelayTestOpen, setBaseMapDialogOpen, setTableComparisonOpen,
+    setMathChannelsDialogOpen, setAfrDelayTestOpen, setTpsCalibrationOpen, setBaseMapDialogOpen, setTableComparisonOpen,
     setTuneFileDiffOpen, setDynoOverlayOpen, setPluginPanelOpen, agentPanelVisible, setAgentPanelVisible, setConnectionDialogOpen,
     setUserManualOpen, setUserManualSection, setAboutDialogOpen, setSidebarVisible,
     setTheme, setTabs, setTabContents, setActiveTabId,
@@ -217,6 +218,7 @@ export function buildMenuItems(deps: BuildMenuItemsDeps): TunerMenuItem[] {
   const caps = iniCapabilities;
 
   toolItems.push({ id: "autotune", label: t('tools.autotune'), onClick: () => openTarget("autotune", "AutoTune"), disabled: !currentProject });
+  toolItems.push({ id: "slcan", label: "CAN Traffic Monitor (SLCAN)", onClick: () => openTarget("slcan", "CAN Traffic") });
   if (caps?.has_datalog_entries || caps?.has_output_channels) {
     toolItems.push({ id: "datalog", label: t('tools.dataLogging'), onClick: () => openTarget("datalog", "Data Logging"), disabled: !currentProject });
     toolItems.push({ id: "datalog-viewer", label: "Datalog Viewer…", onClick: () => openTarget("datalog-viewer", "Datalog Viewer"), disabled: !currentProject });
@@ -226,7 +228,8 @@ export function buildMenuItems(deps: BuildMenuItemsDeps): TunerMenuItem[] {
     if (toolItems.length > 0) toolItems.push({ id: "sep1", label: "", separator: true });
     toolItems.push(
       { id: "tooth-logger", label: t('tools.toothLogger'), onClick: () => openTarget("tooth-logger", "Tooth Logger"), disabled: !currentProject },
-      { id: "composite-logger", label: t('tools.compositeLogger'), onClick: () => openTarget("composite-logger", "Composite Logger"), disabled: !currentProject }
+      { id: "composite-logger", label: t('tools.compositeLogger'), onClick: () => openTarget("composite-logger", "Composite Logger"), disabled: !currentProject },
+      { id: "trigger-scope", label: t('tools.triggerScope'), onClick: () => openTarget("trigger-scope", "Trigger Oscilloscope"), disabled: !currentProject }
     );
   }
   if (caps?.supports_console) {
@@ -278,6 +281,7 @@ export function buildMenuItems(deps: BuildMenuItemsDeps): TunerMenuItem[] {
   // Requires a live ECU as well as a project; the command reports clearly
   // if reqFuel cannot be read, so the menu only guards on the project.
   toolItems.push({ id: "afr-delay-test", label: "AFR Delay Test…", onClick: () => setAfrDelayTestOpen(true), disabled: !currentProject });
+  toolItems.push({ id: "tps-calibration", label: t('tools.tpsCalibration'), onClick: () => setTpsCalibrationOpen(true), disabled: !currentProject });
   toolItems.push({ id: "base-map", label: t('tools.generateBaseMap'), onClick: () => setBaseMapDialogOpen(true), disabled: !currentProject });
   toolItems.push({ id: "sep4", label: "", separator: true });
   toolItems.push(

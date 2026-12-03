@@ -8,8 +8,9 @@ import {
   type TableData as TunerTableData,
 } from "./tuner-ui";
 import TsDashboard from "./dashboards/TsDashboard";
-import { ToothLoggerView, CompositeLoggerView, OutputChannelStatus } from "./diagnostics";
+import { ToothLoggerView, CompositeLoggerView, TriggerScopeView, OutputChannelStatus } from "./diagnostics";
 import { EcuConsole } from "./console/EcuConsole";
+import { SlcanMonitor } from "./diagnostics/SlcanMonitor";
 import { LuaConsole } from "./console/LuaConsole";
 import DialogRenderer, { type DialogDefinition as RendererDialogDef } from "./dialogs/DialogRenderer";
 import CurveEditor, { type CurveData } from "./curves/CurveEditor";
@@ -244,8 +245,12 @@ export function TabContentRouter(props: TabContentRouterProps) {
       return <ToothLoggerView onClose={() => handleTabClose("tooth-logger")} />;
     case "composite-logger":
       return <CompositeLoggerView onClose={() => handleTabClose("composite-logger")} />;
+    case "trigger-scope":
+      return <TriggerScopeView onClose={() => handleTabClose("trigger-scope")} />;
     case "och-status":
       return <OutputChannelStatus />;
+    case "slcan":
+      return <SlcanMonitor />;
     case "console":
       return (
         <EcuConsole

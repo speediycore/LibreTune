@@ -13,6 +13,65 @@ relevant.
 
 ## [Unreleased]
 
+### 2026-11-30 — TunerStudio gap-closure features
+
+#### Added
+
+- **TPS calibration** (Tools → Calibrate Throttle Sensor) — captures the
+  closed- and full-throttle ADC values from the live raw TPS channel and
+  writes `tpsMin` / `tpsMax`. Names are resolved from the loaded INI, and the
+  INI's value range and a minimum span are enforced in the backend.
+- **Multi-select in the 1D curve editor** — click / Ctrl-click / Shift-click
+  and Ctrl+A select points; `=`, `>`, `<`, `*`, `/` and `s` apply set-equal,
+  nudge, scale, interpolate and smooth to the selection. Modified keys other
+  than Ctrl+A are left to their own handlers, so Ctrl+S is still Save.
+- **Math channel editor** — flags channel names the INI does not declare
+  (which otherwise read 0 at runtime), shows a live value evaluated against
+  the current ECU data, offers channel-name autocomplete, and imports /
+  exports channel sets as JSON.
+- **Trigger Oscilloscope** (Tools) — plots `csv`-kind loggers such as
+  rusEFI/FOME's `triggerScope`. `csv` covers several shapes of logger, so the
+  fields to plot are chosen per INI: status flags are never drawn, and fields
+  that decode the same bits as an already-plotted field are skipped.
+- **Composite logger picker** — Speeduino's 2nd-cam and both-cams composite
+  loggers can now be selected; the view previously always captured the first.
+- **Port labels in the connection picker** — ports the OS reports as
+  Bluetooth are labelled, with a pairing note, and USB adapters show their
+  product name. This labels ports only; it is not a Bluetooth transport.
+- **`FuelTrim` table role** — Speeduino's per-cylinder trim tables
+  (`fuelTrimTable1Tbl`…) are identified with their cylinder number, and so
+  are MegaSquirt 3's (`inj_trim{a..h}Tbl`).
+- **Per-cylinder trim AutoTune** — a trim table can now be tuned on its own.
+  The session finds the trim's cylinder and is corrected from *that
+  cylinder's* wideband rather than the engine average, which is the point of
+  a per-cylinder trim. The correction is added to the cell's current value
+  (a trim is a signed percentage, so the VE rules — multiply by
+  measured/target, ignore cells near zero — would break it), and the limits
+  come from the range the INI declares for the table.
+  - A trim whose cylinder has no sensor of its own is refused, and the
+    message names the cylinder and the channel it looked for (Speeduino
+    declares eight trims but only `afr` and `afr2`).
+  - A trim is only ever the primary table. It was accepted as the secondary
+    and then tuned as a VE table; that is now refused with a message.
+  - In the picker, trims are labelled, kept out of the secondary slot, and
+    never auto-selected. The auto-select was a real hazard: trims match
+    `/fuel/i` and sort first, so on an INI whose fuel table is not named
+    `ve*` AutoTune opened on a trim.
+- **Explore tab in the Data Log Viewer** — histogram with percentiles, an
+  X-Y scatter, and a filter over a recorded log. Reads every sample of the
+  file. Long logs are sampled for the shape, and the tab says so.
+
+#### Changed
+
+- The TPS calibration menu item's access key moved to one unused elsewhere in
+  the Tools menu, in each of the three locales.
+
+#### Fixed
+
+- The Explore tab analyses every sample of the log file rather than the
+  thinned copy the viewer plots (`UI_SAMPLE_CAP`). The VE replay still works
+  from the viewer's copy and only for `.ltlog` logs.
+
 ### 2026-11-20 — Security-audit hygiene (issue #365)
 
 #### Security

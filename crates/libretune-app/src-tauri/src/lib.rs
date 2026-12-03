@@ -122,7 +122,8 @@ use commands::load_pages::load_all_pages;
 use commands::load_tune::load_tune;
 use commands::lua::run_lua_script;
 use commands::math_channels::{
-    delete_math_channel, get_math_channels, set_math_channel, validate_math_expression,
+    check_math_expression, delete_math_channel, get_math_channels, preview_math_expression,
+    set_math_channel, validate_math_expression,
 };
 use commands::menu::{get_menu_tree, get_searchable_index};
 use commands::metrics::stop_metrics_task;
@@ -152,11 +153,13 @@ use commands::sensor_calibration::{
     preview_afr_calibration, write_afr_calibration, write_temperature_calibration,
 };
 use commands::settings::{
-    get_settings, update_heatmap_custom_stops, update_setting, update_settings,
+    detect_ts_include_dirs, get_settings, update_heatmap_custom_stops, update_setting,
+    update_settings,
 };
+use commands::slcan::{slcan_start, slcan_status, slcan_stop};
 use commands::start_autotune::start_autotune;
 use commands::sync_ecu_data::sync_ecu_data;
-use commands::system::{get_build_info, get_serial_ports};
+use commands::system::{get_build_info, get_serial_ports, get_serial_ports_detailed};
 use commands::table_compare::compare_tables;
 use commands::table_file_io::{export_table_to_file, import_table_from_file};
 use commands::table_ops::{
@@ -164,6 +167,7 @@ use commands::table_ops::{
     scale_cells, set_cells_equal, smooth_table,
 };
 use commands::table_update::update_table_data;
+use commands::tps_calibration::{get_tps_calibration_info, write_tps_calibration};
 use commands::ts_import::{import_tunerstudio_project, preview_tunerstudio_import};
 use commands::tune_compare::{compare_tune_files, merge_from_tune};
 use commands::tune_health::{
@@ -249,7 +253,11 @@ pub fn run() {
             inc_table_cache: AppState::new_inc_table_cache(),
         })
         .invoke_handler(tauri::generate_handler![
+            slcan_start,
+            slcan_stop,
+            slcan_status,
             get_serial_ports,
+            get_serial_ports_detailed,
             get_available_inis,
             connect_to_ecu,
             sync_ecu_data,
@@ -302,6 +310,8 @@ pub fn run() {
             set_math_channel,
             delete_math_channel,
             validate_math_expression,
+            check_math_expression,
+            preview_math_expression,
             // INI / protocol defaults
             get_protocol_defaults,
             get_protocol_capabilities,
@@ -389,6 +399,8 @@ pub fn run() {
             preview_afr_calibration,
             build_thermistor_curve,
             write_temperature_calibration,
+            get_tps_calibration_info,
+            write_tps_calibration,
             write_afr_calibration,
             get_firmware_flasher_info,
             get_firmware_update_guidance,
@@ -422,8 +434,10 @@ pub fn run() {
             commands::tooth_logger::stop_tooth_capture,
             commands::tooth_logger::list_diagnostic_loggers,
             commands::ini_meta::list_tunable_tables,
+            commands::ini_meta::list_trim_tables,
             commands::analyse_log::analyse_log,
             commands::analyse_log::analyse_log_file,
+            commands::log_analysis::analyse_datalog,
             compare_tables,
             reset_tune_to_defaults,
             export_tune_as_csv,
@@ -497,6 +511,7 @@ pub fn run() {
             get_demo_mode,
             // Settings commands
             get_settings,
+            detect_ts_include_dirs,
             update_setting,
             update_settings,
             get_hotkey_bindings,
